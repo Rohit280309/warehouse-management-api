@@ -39,12 +39,14 @@ class Pallet(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
-    def __str__(self):
+    objects = models.Manager()
+
+    def __str__(self) -> str:
         return self.pallet_number
 
     @property
     def is_in_warehouse(self):
-        return self.location_id is not None
+        return self.location is not None
 
     class Meta:
         ordering = ["-created_at"]
@@ -97,6 +99,8 @@ class PalletMovement(models.Model):
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = models.Manager()
 
     def __str__(self):
         return f"{self.operation} - {self.pallet.pallet_number}"

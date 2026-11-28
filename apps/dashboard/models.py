@@ -30,6 +30,8 @@ class WarehouseHistory(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
 
+    objects = models.Manager()
+
     def __str__(self):
         return f"{self.snapshot_date} - {self.occupied_count}/24 occupied"
 

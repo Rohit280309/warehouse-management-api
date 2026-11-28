@@ -37,8 +37,10 @@ class Shuttle(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
-    def __str__(self):
-        return self.identifier
+    objects = models.Manager()
+
+    def __str__(self) -> str:
+        return str(self.identifier)
 
     class Meta:
         ordering = ["identifier"]
