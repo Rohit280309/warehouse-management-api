@@ -40,7 +40,7 @@ class Shuttle(models.Model):
     objects = models.Manager()
 
     def __str__(self) -> str:
-        return str(self.identifier)
+        return self.identifier
 
     class Meta:
         ordering = ["identifier"]
