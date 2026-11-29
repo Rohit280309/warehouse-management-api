@@ -12,30 +12,10 @@ from apps.dashboard.serializers import (
 from apps.pallets.models import Pallet, PalletMovement
 from apps.pallets.serializers import PalletMovementSerializer
 from apps.shuttle.models import Shuttle
-from apps.warehouse.models import WarehouseLocation
+from apps.warehouse.services import get_storage_occupancy_metrics
 
 DEFAULT_RECENT_MOVEMENTS_LIMIT = 10
 MAX_RECENT_MOVEMENTS_LIMIT = 50
-
-
-def _get_occupancy_metrics() -> dict:
-    storage_locations = WarehouseLocation.objects.filter(
-        location_type=WarehouseLocation.LocationType.STORAGE,
-    )
-    total_storage_locations = storage_locations.count()
-    occupied_locations = storage_locations.filter(pallet__isnull=False).count()
-    available_locations = storage_locations.filter(pallet__isnull=True).count()
-    occupancy_percentage = (
-        round((occupied_locations / total_storage_locations) * 100, 2)
-        if total_storage_locations > 0
-        else 0.0
-    )
-    return {
-        "total_storage_locations": total_storage_locations,
-        "occupied_locations": occupied_locations,
-        "available_locations": available_locations,
-        "occupancy_percentage": occupancy_percentage,
-    }
 
 
 def _get_shuttle_summary() -> dict:
@@ -80,7 +60,7 @@ class DashboardView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        occupancy = _get_occupancy_metrics()
+        occupancy = get_storage_occupancy_metrics()
         shuttle_summary = _get_shuttle_summary()
         recent_movements = _get_recent_movements(_parse_limit(request))
 
@@ -113,7 +93,7 @@ class DashboardOccupancyView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        serializer = DashboardOccupancySerializer(_get_occupancy_metrics())
+        serializer = DashboardOccupancySerializer(get_storage_occupancy_metrics())
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 

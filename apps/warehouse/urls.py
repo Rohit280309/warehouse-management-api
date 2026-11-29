@@ -3,6 +3,8 @@ from django.urls import path
 from apps.warehouse.views import (
     AvailableWarehouseLocationListView,
     OccupiedWarehouseLocationListView,
+    WarehouseHistoryListView,
+    WarehouseHistorySummaryView,
     WarehouseLocationDetailView,
     WarehouseLocationListView,
 )
@@ -23,5 +25,11 @@ urlpatterns = [
         "locations/<str:code>/",
         WarehouseLocationDetailView.as_view(),
         name="location-detail",
+    ),
+    path("history/", WarehouseHistoryListView.as_view(), name="warehouse-history"),
+    path(
+        "history/summary/",
+        WarehouseHistorySummaryView.as_view(),
+        name="warehouse-history-summary",
     ),
 ]
