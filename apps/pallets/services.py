@@ -46,6 +46,8 @@ class PalletOperationResult:
 def _with_row_lock(queryset):
     """Apply row-level locking on databases that support SELECT ... FOR UPDATE."""
     if connection.features.has_select_for_update:
+        if connection.features.has_select_for_update_of:
+            return queryset.select_for_update(of=("self",))
         return queryset.select_for_update()
     return queryset
 

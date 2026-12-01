@@ -271,3 +271,91 @@ class WarehouseHistoryTests(APITestCase):
         self.assertEqual(resp.data["comparison"]["occupied_change_from_first"], -9)
         self.assertEqual(resp.data["comparison"]["occupied_change_from_latest"], -14)
         self.assertEqual(resp.data["comparison"]["latest_snapshot_date"], "2026-11-29")
+
+
+class DatabaseAndCorsConfigTests(APITestCase):
+    """Tests for SQLite/PostgreSQL selection and env-based CORS settings."""
+
+    def test_sqlite_default_relative_and_custom_directory_creation(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from config.settings import _split_csv_env, build_database_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            default_cfg = build_database_config(
+                base_dir=tmp_dir,
+                database_url="",
+                sqlite_path_value="",
+            )
+            self.assertEqual(default_cfg["ENGINE"], "django.db.backends.sqlite3")
+            self.assertEqual(
+                default_cfg["NAME"],
+                str((tmp_dir / "db.sqlite3").resolve()),
+            )
+
+            rel_cfg = build_database_config(
+                base_dir=tmp_dir,
+                database_url="",
+                sqlite_path_value="./nested/local.sqlite3",
+            )
+            self.assertEqual(
+                rel_cfg["NAME"],
+                str((tmp_dir / "nested" / "local.sqlite3").resolve()),
+            )
+            self.assertTrue((tmp_dir / "nested").is_dir())
+
+            abs_target = tmp_dir / "eval" / "evaluation.sqlite3"
+            abs_cfg = build_database_config(
+                base_dir=tmp_dir,
+                database_url="",
+                sqlite_path_value=str(abs_target),
+            )
+            self.assertEqual(abs_cfg["NAME"], str(abs_target.resolve()))
+            self.assertTrue(abs_target.parent.is_dir())
+
+            with patch.dict(
+                os.environ,
+                {"CORS_ALLOWED_ORIGINS": "https://app.example.com, https://admin.example.com"},
+                clear=False,
+            ):
+                self.assertEqual(
+                    _split_csv_env("CORS_ALLOWED_ORIGINS", "http://localhost:5173"),
+                    ["https://app.example.com", "https://admin.example.com"],
+                )
+
+    def test_postgresql_database_url_precedence_ssl_and_validation(self):
+        from django.core.exceptions import ImproperlyConfigured
+
+        from config.settings import build_database_config
+
+        pg_cfg = build_database_config(
+            database_url="postgresql://wms_user:secret@db.example.com:5432/wms_db",
+            sqlite_path_value="./ignored.sqlite3",
+            ssl_require=True,
+            conn_max_age=300,
+        )
+        self.assertEqual(pg_cfg["ENGINE"], "django.db.backends.postgresql")
+        self.assertEqual(pg_cfg["NAME"], "wms_db")
+        self.assertEqual(pg_cfg["USER"], "wms_user")
+        self.assertEqual(pg_cfg["HOST"], "db.example.com")
+        self.assertEqual(pg_cfg["PORT"], 5432)
+        self.assertEqual(pg_cfg["CONN_MAX_AGE"], 300)
+        self.assertTrue(pg_cfg["CONN_HEALTH_CHECKS"])
+        self.assertEqual(pg_cfg["OPTIONS"].get("sslmode"), "require")
+
+        for bad_url in (
+            "not-a-valid-url",
+            "mysql://user:pass@localhost:3306/wms",
+            "postgresql://user:pass@localhost:5432",
+            "postgresql://user:pass@localhost:invalidport/wms",
+        ):
+            with self.assertRaises(ImproperlyConfigured):
+                build_database_config(
+                    database_url=bad_url,
+                    sqlite_path_value="./should-never-fallback.sqlite3",
+                )

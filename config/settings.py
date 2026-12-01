@@ -12,11 +12,134 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 import os
 from pathlib import Path
+from urllib.parse import urlparse
+
+import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+
+
+def _split_csv_env(name: str, default: str) -> list[str]:
+    """Read a comma-separated environment variable into cleaned strings."""
+    raw = os.getenv(name, "").strip()
+    value = raw if raw else default
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _parse_non_negative_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ImproperlyConfigured(
+            f"{name} must be a non-negative integer."
+        ) from exc
+    if value < 0:
+        raise ImproperlyConfigured(f"{name} must be a non-negative integer.")
+    return value
+
+
+def build_database_config(
+    *,
+    base_dir: Path = BASE_DIR,
+    database_url: str | None = None,
+    sqlite_path_value: str | None = None,
+    ssl_require: bool | None = None,
+    conn_max_age: int | None = None,
+) -> dj_database_url.DBConfig:
+    """Build Django's default DATABASES entry from DATABASE_URL or SQLITE_PATH."""
+    resolved_database_url = (
+        os.getenv("DATABASE_URL", "") if database_url is None else database_url
+    ).strip()
+
+    if resolved_database_url:
+        try:
+            parsed = urlparse(resolved_database_url)
+            port = parsed.port
+        except ValueError as exc:
+            raise ImproperlyConfigured(
+                "DATABASE_URL is invalid and could not be parsed."
+            ) from exc
+
+        if parsed.scheme not in {"postgres", "postgresql"}:
+            raise ImproperlyConfigured(
+                "DATABASE_URL must use the 'postgres://' or 'postgresql://' scheme."
+            )
+        if not parsed.path.lstrip("/"):
+            raise ImproperlyConfigured(
+                "DATABASE_URL must specify a database name."
+            )
+        if not parsed.hostname and "host=" not in (parsed.query or ""):
+            raise ImproperlyConfigured(
+                "DATABASE_URL must specify a valid database host."
+            )
+        if port is not None and port <= 0:
+            raise ImproperlyConfigured(
+                "DATABASE_URL must specify a valid TCP port."
+            )
+
+        effective_ssl_require = (
+            os.getenv("DB_SSL_REQUIRE", "False").strip().lower() == "true"
+            if ssl_require is None
+            else ssl_require
+        )
+        effective_conn_max_age = (
+            _parse_non_negative_int_env("DB_CONN_MAX_AGE", 600)
+            if conn_max_age is None
+            else conn_max_age
+        )
+
+        try:
+            db_config = dj_database_url.parse(
+                resolved_database_url,
+                conn_max_age=effective_conn_max_age,
+                conn_health_checks=True,
+                ssl_require=effective_ssl_require,
+            )
+        except Exception as exc:
+            raise ImproperlyConfigured(
+                "DATABASE_URL could not be parsed into a PostgreSQL configuration."
+            ) from exc
+
+        if (
+            db_config.get("ENGINE") != "django.db.backends.postgresql"
+            or not db_config.get("NAME")
+        ):
+            raise ImproperlyConfigured(
+                "DATABASE_URL must configure a valid PostgreSQL database."
+            )
+        return db_config
+
+    raw_sqlite_path = (
+        os.getenv("SQLITE_PATH", "")
+        if sqlite_path_value is None
+        else sqlite_path_value
+    ).strip()
+    if raw_sqlite_path == ":memory:" or raw_sqlite_path.startswith("file:"):
+        return {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": raw_sqlite_path,
+        }
+
+    if raw_sqlite_path:
+        candidate = Path(raw_sqlite_path)
+        if not candidate.is_absolute():
+            candidate = base_dir / candidate
+    else:
+        candidate = base_dir / "db.sqlite3"
+
+    sqlite_path = candidate.resolve()
+    sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+    return {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": str(sqlite_path),
+    }
 
 
 # Quick-start development settings - unsuitable for production
@@ -28,10 +151,7 @@ SECRET_KEY = os.getenv("SECRET_KEY", "development-only-secret")
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv("DEBUG", "False").lower() == "true"
 
-ALLOWED_HOSTS = os.getenv(
-    "DJANGO_ALLOWED_HOSTS",
-    "127.0.0.1,localhost",
-).split(",")
+ALLOWED_HOSTS = _split_csv_env("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost")
 
 
 # Application definition
@@ -67,9 +187,10 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-CORS_ALLOWED_ORIGINS = [
+CORS_ALLOWED_ORIGINS = _split_csv_env(
+    "CORS_ALLOWED_ORIGINS",
     "http://localhost:5173",
-]
+)
 
 ROOT_URLCONF = 'config.urls'
 
@@ -95,13 +216,7 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
 DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.getenv(
-            "SQLITE_PATH",
-            str(BASE_DIR / "db.sqlite3"),
-        ),
-    }
+    "default": build_database_config(),
 }
 
 
@@ -150,10 +265,6 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
-
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-]
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
