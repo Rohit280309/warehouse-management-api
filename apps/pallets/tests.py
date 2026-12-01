@@ -406,8 +406,20 @@ class PalletAPITests(APITestCase):
         # List, detail, and movements endpoints preserve unloaded pallet and history.
         list_resp = self.client.get("/api/v1/pallets/")
         self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(list_resp.data), 1)
-        self.assertFalse(list_resp.data[0]["is_in_warehouse"])
+        self.assertEqual(list_resp.data["count"], 1)
+        self.assertIsNone(list_resp.data["next"])
+        self.assertIsNone(list_resp.data["previous"])
+        self.assertEqual(
+            list_resp.data["summary"],
+            {
+                "total_pallets": 1,
+                "in_warehouse_count": 0,
+                "unloaded_count": 1,
+                "total_quantity": 50,
+            },
+        )
+        self.assertEqual(len(list_resp.data["results"]), 1)
+        self.assertFalse(list_resp.data["results"][0]["is_in_warehouse"])
 
         detail_resp = self.client.get(f"/api/v1/pallets/{pallet_id}/")
         self.assertEqual(detail_resp.status_code, status.HTTP_200_OK)
@@ -418,14 +430,161 @@ class PalletAPITests(APITestCase):
 
         movements_resp = self.client.get("/api/v1/pallets/movements/")
         self.assertEqual(movements_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(movements_resp.data), 2)
+        self.assertEqual(movements_resp.data["count"], 2)
+        self.assertEqual(len(movements_resp.data["results"]), 2)
+        self.assertEqual(movements_resp.data["summary"]["total"], 2)
+        self.assertEqual(movements_resp.data["summary"]["load_count"], 1)
+        self.assertEqual(movements_resp.data["summary"]["unload_count"], 1)
 
         filtered_resp = self.client.get(
             f"/api/v1/pallets/movements/?pallet_id={pallet_id}&operation=UNLOAD"
         )
         self.assertEqual(filtered_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(filtered_resp.data), 1)
-        self.assertEqual(filtered_resp.data[0]["operation"], "UNLOAD")
+        self.assertEqual(filtered_resp.data["count"], 1)
+        self.assertEqual(len(filtered_resp.data["results"]), 1)
+        self.assertEqual(filtered_resp.data["results"][0]["operation"], "UNLOAD")
 
         bad_uuid_resp = self.client.get("/api/v1/pallets/movements/?pallet_id=invalid")
         self.assertEqual(bad_uuid_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        bad_date_resp = self.client.get("/api/v1/pallets/movements/?date_from=not-a-date")
+        self.assertEqual(bad_date_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_pallet_list_pagination_filtering_and_ordering(self):
+        for idx in range(1, 13):
+            bay = f"{'BCDE'[(idx - 1) // 5]}{((idx - 1) % 5) + 1}"
+            result = load_pallet(
+                pallet_number=f"PLT-{idx:03d}",
+                barcode=f"BC-{idx:03d}",
+                product_name=f"Item {idx}",
+                quantity=idx * 10,
+                location_code=bay,
+                performed_by=self.technician,
+            )
+            if idx % 2 == 0:
+                unload_pallet(
+                    pallet_id=result.pallet.id,
+                    performed_by=self.technician,
+                )
+
+        self.client.force_authenticate(user=self.auditor)
+
+        # Default page_size=10 returns 10 results with count=12 and next link
+        page1 = self.client.get("/api/v1/pallets/")
+        self.assertEqual(page1.status_code, status.HTTP_200_OK)
+        self.assertEqual(page1.data["count"], 12)
+        self.assertEqual(len(page1.data["results"]), 10)
+        self.assertIsNotNone(page1.data["next"])
+        self.assertIsNone(page1.data["previous"])
+        self.assertEqual(
+            page1.data["summary"],
+            {
+                "total_pallets": 12,
+                "in_warehouse_count": 6,
+                "unloaded_count": 6,
+                "total_quantity": sum(i * 10 for i in range(1, 13)),
+            },
+        )
+
+        # Custom page & page_size + ordering
+        page2 = self.client.get(
+            "/api/v1/pallets/?page=2&page_size=5&ordering=pallet_number"
+        )
+        self.assertEqual(page2.status_code, status.HTTP_200_OK)
+        self.assertEqual(page2.data["count"], 12)
+        self.assertIsNotNone(page2.data["next"])
+        self.assertIsNotNone(page2.data["previous"])
+        self.assertEqual(
+            [row["pallet_number"] for row in page2.data["results"]],
+            ["PLT-006", "PLT-007", "PLT-008", "PLT-009", "PLT-010"],
+        )
+
+        # Filtered pagination preserves global summary while updating filtered count
+        filtered = self.client.get(
+            "/api/v1/pallets/?in_warehouse=true&page=2&page_size=4&ordering=-quantity"
+        )
+        self.assertEqual(filtered.status_code, status.HTTP_200_OK)
+        self.assertEqual(filtered.data["count"], 6)
+        self.assertEqual(len(filtered.data["results"]), 2)
+        self.assertEqual(
+            [row["pallet_number"] for row in filtered.data["results"]],
+            ["PLT-003", "PLT-001"],
+        )
+        self.assertEqual(filtered.data["summary"]["total_pallets"], 12)
+
+        # Invalid ordering returns 400; out-of-range page returns 404
+        bad_ordering = self.client.get("/api/v1/pallets/?ordering=secret")
+        self.assertEqual(bad_ordering.status_code, status.HTTP_400_BAD_REQUEST)
+
+        bad_page = self.client.get("/api/v1/pallets/?page=99")
+        self.assertEqual(bad_page.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_movement_list_pagination_filtering_and_ordering(self):
+        for idx in range(1, 9):
+            bay = f"{'BCDE'[(idx - 1) // 5]}{((idx - 1) % 5) + 1}"
+            result = load_pallet(
+                pallet_number=f"PLT-M{idx:02d}",
+                barcode=f"BCM-{idx:02d}",
+                product_name=f"Audit Item {idx}",
+                quantity=idx * 5,
+                location_code=bay,
+                performed_by=self.technician,
+            )
+            if idx <= 4:
+                unload_pallet(
+                    pallet_id=result.pallet.id,
+                    performed_by=self.admin if idx % 2 == 0 else self.technician,
+                )
+
+        # Total movements = 8 LOAD + 4 UNLOAD = 12
+        self.client.force_authenticate(user=self.auditor)
+
+        page1 = self.client.get("/api/v1/pallets/movements/")
+        self.assertEqual(page1.status_code, status.HTTP_200_OK)
+        self.assertEqual(page1.data["count"], 12)
+        self.assertEqual(len(page1.data["results"]), 10)
+        self.assertIsNotNone(page1.data["next"])
+        self.assertIsNone(page1.data["previous"])
+        self.assertEqual(page1.data["summary"]["total"], 12)
+        self.assertEqual(page1.data["summary"]["load_count"], 8)
+        self.assertEqual(page1.data["summary"]["unload_count"], 4)
+        self.assertEqual(page1.data["summary"]["today_count"], 12)
+        self.assertEqual(
+            set(page1.data["summary"]["operator_options"]),
+            {"admin1", "tech1"},
+        )
+
+        # Custom page & page_size + ordering
+        page2 = self.client.get(
+            "/api/v1/pallets/movements/?page=2&page_size=5&ordering=pallet_number"
+        )
+        self.assertEqual(page2.status_code, status.HTTP_200_OK)
+        self.assertEqual(page2.data["count"], 12)
+        self.assertIsNotNone(page2.data["next"])
+        self.assertIsNotNone(page2.data["previous"])
+        self.assertEqual(len(page2.data["results"]), 5)
+
+        # Filter by operation, operator, and search preserves global summary
+        filtered = self.client.get(
+            "/api/v1/pallets/movements/?operation=UNLOAD&operator=admin1&pallet_number=M0"
+        )
+        self.assertEqual(filtered.status_code, status.HTTP_200_OK)
+        self.assertEqual(filtered.data["count"], 2)
+        self.assertEqual(len(filtered.data["results"]), 2)
+        self.assertTrue(
+            all(row["operation"] == "UNLOAD" for row in filtered.data["results"])
+        )
+        self.assertTrue(
+            all(
+                row["performed_by_username"] == "admin1"
+                for row in filtered.data["results"]
+            )
+        )
+        self.assertEqual(filtered.data["summary"]["total"], 12)
+
+        # Invalid ordering returns 400; out-of-range page returns 404
+        bad_ordering = self.client.get("/api/v1/pallets/movements/?ordering=secret")
+        self.assertEqual(bad_ordering.status_code, status.HTTP_400_BAD_REQUEST)
+
+        bad_page = self.client.get("/api/v1/pallets/movements/?page=99")
+        self.assertEqual(bad_page.status_code, status.HTTP_404_NOT_FOUND)
